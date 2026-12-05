@@ -31,8 +31,16 @@ from database.Base import Base, SessionLocal, engine
 from main import app
 from models.UserWeb import UserWeb
 from Security import hash_password
+import rate_limit
 
 PASSWORD = secrets.token_urlsafe(18)
+
+
+@pytest.fixture(autouse=True)
+def _reset_auth_limits():
+    rate_limit.reset()
+    yield
+    rate_limit.reset()
 
 
 @pytest.fixture

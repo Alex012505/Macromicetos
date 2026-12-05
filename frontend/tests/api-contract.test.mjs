@@ -19,6 +19,11 @@ test('full occurrence preserves geography, morphology, photo credits and separat
   assert.deepEqual(o.measurements, [{ type: 'temperature', value: '24.5', unit: '°C', method: 'Estación', remarks: '' }]);
   assert.equal(o.photos[0].credits[0].displayName, 'Ana'); assert.equal(o.photos[0].credits[0].role, 'photographer');
 });
+test('morphology and measurement IDs survive normalization', () => {
+  const o = normalizeOccurrence({ occurrence: { occurrence_id: 'o' }, morphology: [{ morphology_id: 'mf', measurement_type: 'color_pie', measurement_value: 'Blanco' }], measurements: [{ measurement_id: 'mm', measurement_type: 'temperature', measurement_value: 24, measurement_unit: '°C' }] });
+  assert.equal(o.morphology[0].id, 'mf');
+  assert.equal(o.measurements[0].id, 'mm');
+});
 test('canonical roles survive normalization and unknown profiles default to viewer', () => {
   assert.deepEqual(normalizeUser({ user_web_id: 'u', role: 'analyst', email: 'a@example.org', party: { display_name: 'Ana' } }), { id: 'u', name: 'Ana', email: 'a@example.org', role: 'analyst' });
   for (const role of ['viewer', 'analyst', 'curator', 'admin']) {
@@ -105,6 +110,30 @@ test('configured complete taxon and media contracts remain available', async t =
     assert.equal((await api.createTaxon({ id: 't', scientificName: 'Test species', rank: 'species' })).id, 't');
     assert.equal((await api.addPhotos('o', []))[0].id, 'm');
   } finally { config.taxonBundlePath = ''; config.mediaBundlePath = ''; }
+});
+
+test('catalogue lists unwrap paginated envelopes and fetch every taxon page', async t => {
+  const calls = [];
+  t.mock.method(http, 'request', async path => {
+    calls.push(path);
+    if (path.startsWith('/taxa')) {
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('offset'));
+      return offset === 0
+        ? { items: [{ taxon_id: 't1', scientific_name: 'A' }], total: 2 }
+        : { items: [{ taxon_id: 't2', scientific_name: 'B' }], total: 2 };
+    }
+    return { items: [{ occurrence_id: 'o1' }], total: 7 };
+  });
+  const taxa = await api.taxa();
+  assert.deepEqual(taxa.map(t => t.id), ['t1', 't2']);
+  assert.match(calls[0], /limit=1000&offset=0/);
+  assert.match(calls[1], /limit=1000&offset=1/);
+  const page = await api.occurrences(200, 3);
+  assert.equal(page.total, 7);
+  assert.equal(page.items[0].id, 'o1');
+  assert.match(calls[2], /limit=200&offset=3/);
+  await api.occurrences(50, 0, 'user-1');
+  assert.match(calls[3], /owner_id=user-1/);
 });
 
 const loginToken = (role = 'viewer', extra = {}) => `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'u', role, exp: Math.floor(Date.now() / 1000) + 3600, ...extra })).toString('base64url')}.signature`;

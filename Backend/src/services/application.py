@@ -714,50 +714,319 @@ def media_data(db, photo, user, base_url):
     return data
 
 
+def _latest_decisions(db, kind, entity_ids):
+    """Latest curation decision per entity, in one query instead of N."""
+    if not entity_ids:
+        return {}
+    rows = db.scalars(select(CurationDecision).where(
+        CurationDecision.entity_type == kind,
+        CurationDecision.entity_id.in_(entity_ids),
+    ).order_by(CurationDecision.created_at, CurationDecision.decision_id)).all()
+    return {row.entity_id: row for row in rows}
+
+
+def _states(db, kind, entity_ids):
+    if not entity_ids:
+        return {}
+    rows = db.scalars(select(ApplicationState).where(
+        ApplicationState.entity_type == kind,
+        ApplicationState.entity_id.in_(entity_ids),
+    )).all()
+    return {row.entity_id: row for row in rows}
+
+
+def _status_value(decision):
+    raw = decision.new_status if decision else "submitted"
+    return {"verified": "verified", "rejected": "rejected",
+            "needs_adjustment": "rejected"}.get(raw, "pending")
+
+
+def _photo_url(photo, base_url):
+    """Public URL for a photo, preferring the local upload over its source."""
+    path = Path(photo.file_path or "")
+    if not path.is_absolute():
+        path = MEDIA_ROOT / path
+    if path.is_file() and path.resolve().is_relative_to(MEDIA_ROOT):
+        relative = path.resolve().relative_to(MEDIA_ROOT).as_posix()
+        return f"{base_url.rstrip('/')}/media/{relative}"
+    return photo.source_url
+
+
+def _state_fields(data, state, decision):
+    data["status"] = _status_value(decision)
+    data["review_note"] = decision.comment if decision else None
+    data["owner_id"] = str(state.owner_id) if state and state.owner_id else None
+    data["created_by_id"] = str(state.created_by_id) if state and state.created_by_id else None
+    return data
+
+
+def taxon_summaries(db, rows, user, base_url):
+    """Lightweight catalogue rows: no sources, interviews or morphology."""
+    ids = [row.taxon_id for row in rows]
+    states = _states(db, "taxon_ref", ids)
+    decisions = _latest_decisions(db, "taxon_ref", ids)
+    counts = {}
+    images = {}
+    if ids:
+        counts = dict(db.execute(
+            select(Occurrence.taxon_id, func.count())
+            .where(Occurrence.taxon_id.in_(ids))
+            .group_by(Occurrence.taxon_id)
+        ).all())
+        photos = db.execute(
+            select(Occurrence.taxon_id, Multimedia.source_url, Multimedia.file_path)
+            .join(Occurrence, Multimedia.occurrence_id == Occurrence.occurrence_id)
+            .where(Occurrence.taxon_id.in_(ids))
+            .order_by(Multimedia.created_at, Multimedia.media_id)
+        ).all()
+        for photo in photos:
+            images.setdefault(photo.taxon_id, _photo_url(photo, base_url))
+    items = []
+    for row in rows:
+        data = _state_fields(as_dict(row), states.get(row.taxon_id), decisions.get(row.taxon_id))
+        data["image"] = images.get(row.taxon_id)
+        data["occurrence_count"] = counts.get(row.taxon_id, 0)
+        items.append(data)
+    return items
+
+
+def occurrence_summaries(db, rows, user, base_url):
+    """Lightweight record rows: location, status and photo URLs only."""
+    ids = [row.occurrence_id for row in rows]
+    event_ids = {row.event_id for row in rows}
+    states = _states(db, "occurrence", ids)
+    decisions = _latest_decisions(db, "occurrence", ids)
+    events = {event.event_id: event for event in db.scalars(
+        select(Event).where(Event.event_id.in_(event_ids))
+    ).all()} if event_ids else {}
+    location_ids = {event.location_id for event in events.values()}
+    locations = {location.location_id: location for location in db.scalars(
+        select(Location).where(Location.location_id.in_(location_ids))
+    ).all()} if location_ids else {}
+    media = {}
+    if ids:
+        for photo in db.scalars(select(Multimedia).where(
+            Multimedia.occurrence_id.in_(ids)
+        ).order_by(Multimedia.created_at, Multimedia.media_id)).all():
+            media.setdefault(photo.occurrence_id, []).append({
+                "media_id": str(photo.media_id),
+                "source_url": _photo_url(photo, base_url),
+                "photo_type": PHOTO_TYPES_REVERSE.get(photo.photo_type, photo.photo_type),
+                "file_name": photo.file_name,
+                "mime_format": photo.mime_format,
+            })
+    items = []
+    for row in rows:
+        data = _state_fields(as_dict(row), states.get(row.occurrence_id), decisions.get(row.occurrence_id))
+        event = events.get(row.event_id)
+        event_data = as_dict(event) if event else {}
+        location = locations.get(event.location_id) if event else None
+        event_data["location"] = as_dict(location) if location else {}
+        data["event"] = event_data
+        data["multimedia"] = media.get(row.occurrence_id, [])
+        items.append(data)
+    return items
+
+
+def taxa_page(db, search, limit, offset, user, base_url):
+    query = select(TaxonRef)
+    counter = select(func.count()).select_from(TaxonRef)
+    if search:
+        condition = (TaxonRef.scientific_name.ilike(f"%{search}%")
+                     | TaxonRef.common_name_es.ilike(f"%{search}%"))
+        query = query.where(condition)
+        counter = counter.where(condition)
+    total = db.scalar(counter) or 0
+    rows = db.scalars(
+        query.order_by(TaxonRef.scientific_name).limit(limit).offset(offset)
+    ).all()
+    return {"items": taxon_summaries(db, rows, user, base_url), "total": total}
+
+
+def occurrences_page(db, limit, offset, user, base_url, owner_id=None):
+    query = select(Occurrence)
+    counter = select(func.count()).select_from(Occurrence)
+    if owner_id is not None:
+        ownership = and_(ApplicationState.entity_type == "occurrence",
+                         ApplicationState.entity_id == Occurrence.occurrence_id)
+        query = query.join(ApplicationState, ownership).where(ApplicationState.owner_id == owner_id)
+        counter = counter.join(ApplicationState, ownership).where(ApplicationState.owner_id == owner_id)
+    total = db.scalar(counter) or 0
+    rows = db.scalars(query.order_by(
+        Occurrence.created_at.desc(), Occurrence.occurrence_id
+    ).limit(limit).offset(offset)).all()
+    return {"items": occurrence_summaries(db, rows, user, base_url), "total": total}
+
+
+def taxon_occurrence_details(db, taxon_id, user, base_url):
+    """Full records for one species, fetched only when its sheet is opened."""
+    rows = db.scalars(select(Occurrence).where(
+        Occurrence.taxon_id == taxon_id
+    ).order_by(Occurrence.created_at.desc(), Occurrence.occurrence_id)).all()
+    return [complete(db, "occurrence", row, user, base_url) for row in rows]
+
+
+def _apply_type_updates(db, updates):
+    """Apply ``(row, pk, new_type)`` updates despite a unique (parent, type) index.
+
+    Chains such as A: x→y, B: y→z are applied in dependency order. A swap or a
+    cycle cannot be represented without a temporary value, so it is rejected.
+    """
+    pending = list(updates)
+    current = {pk: row.measurement_type for row, pk, _ in pending}
+    while pending:
+        remaining = []
+        for row, pk, new_type in pending:
+            if current[pk] != new_type and new_type in current.values():
+                remaining.append((row, pk, new_type))
+                continue
+            row.measurement_type = new_type
+            current[pk] = new_type
+        if len(remaining) == len(pending):
+            raise HTTPException(422, "No se pueden intercambiar dos tipos en una sola operación.")
+        pending = remaining
+        db.flush()
+
+
 def replace_morphology(db, kind, entity_id, facts):
-    seen = set()
+    """Upsert morphology facts so their identifiers survive edits.
+
+    A fact with ``morphology_id`` updates that row in place. A legacy payload
+    without an ID is matched by (anchor, measurement_type), so it also keeps
+    the existing identifier instead of deleting and recreating the row. Only
+    facts missing from the payload are deleted; that is the only case that
+    should purge their curation decisions through the database trigger.
+    """
+    column = MorphologyFact.taxon_id if kind == "taxon_ref" else MorphologyFact.occurrence_id
+    existing = {row.morphology_id: row for row in db.scalars(
+        select(MorphologyFact).where(column == entity_id)).all()}
+
+    seen_types = set()
+    claimed = set()
+    assignments = []
     for fact in facts:
         expected = fact.taxon_id if kind == "taxon_ref" else fact.occurrence_id
         other = fact.occurrence_id if kind == "taxon_ref" else fact.taxon_id
         if expected != entity_id or other is not None or fact.measurement_type not in MORPHOLOGY_TYPE_ENUM.enums:
             raise HTTPException(422, "El rasgo morfológico o su vínculo no es válido.")
-        if fact.measurement_type in seen or not fact.measurement_value.strip():
+        if fact.measurement_type in seen_types or not fact.measurement_value.strip():
             raise HTTPException(422, "Los rasgos deben tener valor y no repetirse.")
         if fact.measurement_type == "diametro_sombrero" and fact.measurement_unit not in ("cm", "mm"):
             raise HTTPException(422, "El diámetro del sombrero requiere cm o mm.")
-        seen.add(fact.measurement_type)
-    column = MorphologyFact.taxon_id if kind == "taxon_ref" else MorphologyFact.occurrence_id
-    db.execute(delete(MorphologyFact).where(column == entity_id))
-    for fact in facts:
-        db.add(MorphologyFact(morphology_id=uuid.uuid4(), **fact.model_dump()))
+        seen_types.add(fact.measurement_type)
+
+        row = None
+        if fact.morphology_id is not None:
+            row = existing.get(fact.morphology_id)
+            if row is None:
+                raise HTTPException(422, "El rasgo morfológico no pertenece a este registro.")
+            if row.morphology_id in claimed:
+                raise HTTPException(422, "El rasgo morfológico está repetido.")
+            claimed.add(row.morphology_id)
+        assignments.append((fact, row))
+
+    # Legacy clients send no ID: adopt the existing row with the same type.
+    available = {row.measurement_type: row for row_id, row in existing.items()
+                 if row_id not in claimed}
+    for index, (fact, row) in enumerate(assignments):
+        if row is None:
+            candidate = available.pop(fact.measurement_type, None)
+            if candidate is not None:
+                assignments[index] = (fact, candidate)
+                claimed.add(candidate.morphology_id)
+
+    for row_id, row in existing.items():
+        if row_id not in claimed:
+            db.delete(row)
+    db.flush()
+
+    updates = []
+    for fact, row in assignments:
+        if row is None:
+            continue
+        row.measurement_value = fact.measurement_value
+        row.measurement_unit = fact.measurement_unit
+        row.measurement_determined_date = fact.measurement_determined_date
+        row.measurement_remarks = fact.measurement_remarks
+        updates.append((row, row.morphology_id, fact.measurement_type))
+    _apply_type_updates(db, updates)
+
+    for fact, row in assignments:
+        if row is None:
+            db.add(MorphologyFact(
+                morphology_id=uuid.uuid4(),
+                **fact.model_dump(exclude={"morphology_id"}),
+            ))
 
 
 def replace_measurements(db, event_id, event_date, items):
-    """Reemplaza las lecturas ambientales del evento en la tabla normalizada."""
-    seen = set()
+    """Upsert environmental measurements so their identifiers survive edits."""
+    seen_types = set()
     for item in items:
         if item.event_id != event_id:
             raise HTTPException(422, "Cada medida debe pertenecer a la salida de campo actual.")
-        if item.measurement_type in seen:
+        if item.measurement_type in seen_types:
             raise HTTPException(422, "Cada variable ambiental se registra una sola vez por salida de campo.")
-        seen.add(item.measurement_type)
-    # Conserva la fecha de lectura ya registrada para la misma variable.
-    previous = {row.measurement_type: row.measurement_determined_date for row in db.scalars(
+        seen_types.add(item.measurement_type)
+
+    existing = {row.measurement_id: row for row in db.scalars(
         select(MeasurementOrFact).where(MeasurementOrFact.event_id == event_id)).all()}
+    # Conserva la fecha de lectura ya registrada para la misma variable.
+    previous = {row.measurement_type: row.measurement_determined_date for row in existing.values()}
     determined = (dt.datetime.combine(event_date, dt.time(9, 0), tzinfo=dt.timezone(dt.timedelta(hours=-5)))
                   if event_date else dt.datetime.now(dt.timezone.utc))
-    db.execute(delete(MeasurementOrFact).where(MeasurementOrFact.event_id == event_id))
+
+    claimed = set()
+    assignments = []
     for item in items:
-        db.add(MeasurementOrFact(
-            measurement_id=uuid.uuid4(),
-            event_id=event_id,
-            measurement_type=item.measurement_type,
-            measurement_value=item.measurement_value,
-            measurement_unit=item.measurement_unit,
-            measurement_determined_date=previous.get(item.measurement_type) or determined,
-            measurement_method=item.measurement_method,
-            measurement_remarks=item.measurement_remarks,
-        ))
+        row = None
+        if item.measurement_id is not None:
+            row = existing.get(item.measurement_id)
+            if row is None:
+                raise HTTPException(422, "La medida no pertenece a esta salida de campo.")
+            if row.measurement_id in claimed:
+                raise HTTPException(422, "La medida está repetida.")
+            claimed.add(row.measurement_id)
+        assignments.append((item, row))
+
+    available = {row.measurement_type: row for row_id, row in existing.items()
+                 if row_id not in claimed}
+    for index, (item, row) in enumerate(assignments):
+        if row is None:
+            candidate = available.pop(item.measurement_type, None)
+            if candidate is not None:
+                assignments[index] = (item, candidate)
+                claimed.add(candidate.measurement_id)
+
+    for row_id, row in existing.items():
+        if row_id not in claimed:
+            db.delete(row)
+    db.flush()
+
+    updates = []
+    for item, row in assignments:
+        if row is None:
+            continue
+        row.measurement_value = item.measurement_value
+        row.measurement_unit = item.measurement_unit
+        row.measurement_method = item.measurement_method
+        row.measurement_remarks = item.measurement_remarks
+        row.measurement_determined_date = previous.get(item.measurement_type) or determined
+        updates.append((row, row.measurement_id, item.measurement_type))
+    _apply_type_updates(db, updates)
+
+    for item, row in assignments:
+        if row is None:
+            db.add(MeasurementOrFact(
+                measurement_id=uuid.uuid4(),
+                event_id=event_id,
+                measurement_type=item.measurement_type,
+                measurement_value=item.measurement_value,
+                measurement_unit=item.measurement_unit,
+                measurement_determined_date=previous.get(item.measurement_type) or determined,
+                measurement_method=item.measurement_method,
+                measurement_remarks=item.measurement_remarks,
+            ))
 
 
 def save_taxon(db, body, user):
@@ -786,6 +1055,10 @@ def save_taxon(db, body, user):
     for key, value in values.items():
         setattr(row, key, value)
     snapshot = body.model_dump(mode="json", exclude={"taxon", "morphology", "knowledge"})
+    # IDs are deliberately excluded so legacy clients (no IDs) and the current
+    # client (with IDs) produce the same change-detection snapshot.
+    snapshot["morphology"] = [fact.model_dump(mode="json", exclude={"morphology_id"})
+                              for fact in body.morphology]
     previous_snapshot = state.payload.get("snapshot")
     # sources/knowledge/participants se normalizan; el JSON solo conserva el
     # snapshot para detectar cambios y la morfología para el respaldo.
@@ -853,7 +1126,11 @@ def save_record(db, body, user):
     values["recorded_by"] = recorded_by
     for key, value in values.items():
         setattr(row, key, value)
-    snapshot = body.model_dump(mode="json", exclude={"multimedia", "owner_id"})
+    snapshot = body.model_dump(mode="json", exclude={"multimedia", "owner_id", "morphology", "measurements"})
+    snapshot["morphology"] = [fact.model_dump(mode="json", exclude={"morphology_id"})
+                              for fact in body.morphology]
+    snapshot["measurements"] = [item.model_dump(mode="json", exclude={"measurement_id"})
+                                for item in body.measurements]
     snapshot["event"]["recorded_by"] = recorded_by
     snapshot["occurrence"]["recorded_by"] = recorded_by
     changed = state.payload.get("snapshot") != snapshot

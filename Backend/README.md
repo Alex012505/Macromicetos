@@ -29,7 +29,31 @@ Para ejecutar solo la API:
 .\Backend\.venv\Scripts\python.exe -m uvicorn main:app --app-dir Backend/src --host 127.0.0.1 --port 8000
 ```
 
-Documentación: <http://127.0.0.1:8000/docs>. Estado: <http://127.0.0.1:8000/health>, que debe indicar `{"status":"ok","database":"postgresql"}`.
+Documentación interactiva (solo en desarrollo): <http://127.0.0.1:8000/docs>. Estado: <http://127.0.0.1:8000/health>, que debe indicar `{"status":"ok","database":"postgresql"}`.
+
+`/docs`, `/redoc` y `/openapi.json` se deshabilitan automáticamente fuera de `APP_ENV=development` (incluido producción). El árbol `/legacy`, reservado a administradores, tampoco aparece en el esquema. Si necesitas la documentación en un entorno interno, define `DOCS_ENABLED=true` y protégela en el proxy inverso.
+
+## Límites de autenticación
+
+`/auth/login`, `/auth/register` y `/auth/change-password` tienen límites por IP y, en el login, bloqueo progresivo por cuenta: 5 fallos por minuto por IP, 5 registros por hora por IP y bloqueo de 5 min, 15 min, 1 h y 24 h tras 10 fallos en 15 min. Los valores se ajustan con las variables `AUTH_*` documentadas en `.env.example`.
+
+Los contadores viven en memoria del proceso: se reinician al reiniciar la API y no se comparten entre workers. Para este despliegue usa un solo worker de uvicorn, o replica los límites en el proxy inverso. Detrás de un proxy, arráncalo con `--proxy-headers --forwarded-allow-ips=...` para que el límite use la IP real del cliente y no la del proxy.
+
+## Recuperar contraseña
+
+No se envía correo. Un administrador emite un código de un solo uso:
+
+```powershell
+.\Backend\.venv\Scripts\python.exe Backend/manage.py issue-reset --email usuario@javeriana.edu.co
+```
+
+La consola muestra un código como `ABCDE-23456`, válido 30 minutos. El administrador lo entrega en persona. El usuario lo canjea en **¿Olvidaste tu contraseña?** con su correo y una contraseña nueva. Al usarlo se cierran todas las sesiones anteriores de esa cuenta.
+
+Los códigos se guardan como HMAC-SHA256, nunca en claro. Emitir uno nuevo invalida los anteriores, y el endpoint de canje tiene límite por IP y por correo. Si un usuario cambia su contraseña desde la sesión, también se revocan sus tokens anteriores.
+
+## Identificadores estables de morfología y medidas
+
+`morphology_id` y `measurement_id` se conservan entre ediciones. El formulario completo devuelve el ID de cada fila y el servidor la actualiza en su lugar; si un cliente antiguo no lo envía, se empareja por padre + tipo. Solo se eliminan las filas que desaparecen del payload, así que editar un rasgo ya no borra las decisiones de curaduría asociadas. La validación sigue rechazando tipos repetidos, vínculos a otro registro y valores vacíos.
 
 Puedes comprobar desde la consola la base, el usuario de conexión, sus privilegios y las tablas sin modificar datos:
 
@@ -41,7 +65,7 @@ Puedes comprobar desde la consola la base, el usuario de conexión, sus privileg
 
 El aplicativo requiere PostgreSQL y una conexión explícita en `Backend/.env`. No utiliza SQLite automáticamente si faltan credenciales. SQLite solo se permite con `APP_ENV=test` para las pruebas rápidas aisladas. Las fotos se almacenan en `Backend/data/images/`; tanto esa carpeta como `.env` están ignorados por Git.
 
-Para configuración manual usa `Backend/.env.example`, define `DATABASE_URL` y una `SECRET_KEY` aleatoria de al menos 32 caracteres e inicializa las tablas faltantes con `manage.py init-db`. En producción configura además `APP_ENV=production` y `CORS_ORIGINS` con el origen HTTPS real del frontend. El asistente escapa correctamente los caracteres especiales de las contraseñas en la URL.
+Para configuración manual usa `Backend/.env.example`, define `DATABASE_URL` y una `SECRET_KEY` aleatoria de al menos 32 caracteres e inicializa las tablas faltantes con `manage.py init-db`. En producción configura además `APP_ENV=production`, `CORS_ORIGINS` con el origen HTTPS real del frontend y deja `DOCS_ENABLED` sin definir para que Swagger/ReDoc y `/openapi.json` no se publiquen. El asistente escapa correctamente los caracteres especiales de las contraseñas en la URL.
 
 Se conservan los modelos de `shared`, `ecological` y `curaduria`. La tabla adicional `application_state` guarda propiedad, creador y colecciones ampliadas que el ORM original no representaba (fuentes, entrevistas, participantes, créditos y medidas libres), sin eliminar ni modificar columnas de las tablas existentes. Morfología, entidades principales y fotografías usan sus modelos científicos originales. Este diseño aditivo conserva las colecciones completas del formulario; su normalización relacional futura debe hacerse mediante una migración explícita.
 

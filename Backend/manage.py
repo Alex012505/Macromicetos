@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
+import password_reset
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select, text
 from database.Base import SessionLocal, initialize_database
@@ -25,6 +26,8 @@ def main():
     role = sub.add_parser("set-role", help="Asignar un rol a una cuenta existente")
     role.add_argument("--email", required=True)
     role.add_argument("--role", required=True, choices=["viewer", "analyst", "curator", "admin"])
+    reset = sub.add_parser("issue-reset", help="Emitir un código de recuperación de contraseña")
+    reset.add_argument("--email", required=True)
     sub.add_parser("init-db", help="Crear tablas faltantes sin borrar datos")
     sub.add_parser("check-db", help="Comprobar conexión, tablas y privilegios sin modificar datos")
     args = parser.parse_args()
@@ -45,6 +48,14 @@ def main():
         return
     with SessionLocal() as db:
         user = db.scalar(select(UserWeb).where(func.lower(UserWeb.email) == args.email.strip().lower()))
+        if args.command == "issue-reset":
+            if not user:
+                parser.error("El correo no está registrado.")
+            code, expires_at = password_reset.issue(db, user)
+            db.commit()
+            print(f"Código para {user.email}: {code}")
+            print(f"Válido hasta {expires_at:%Y-%m-%d %H:%M} UTC. Entrégalo en persona; no se guarda en claro.")
+            return
         if args.command == "create-admin":
             if user:
                 parser.error("El correo ya existe. Usa set-role para asignarle un perfil.")

@@ -1,5 +1,6 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { api, config } from '../lib/api';
 import type { Dataset, EthnoSurvey, EthnoUse, Taxon, User } from '../types';
 import { Empty, Modal, Notice } from './UI';
 import { Fields, type FieldSpec } from './ScientificFields';
@@ -78,17 +79,37 @@ export default function Interviews({ data, user, onSave, onDelete }: {
   const [taxonId, setTaxonId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [surveys, setSurveys] = useState<EthnoSurvey[]>([]);
+  const [loadError, setLoadError] = useState('');
+  const [loadingSurveys, setLoadingSurveys] = useState(false);
+
+  useEffect(() => {
+    if (config.demo) return;
+    let active = true;
+    setLoadingSurveys(true); setLoadError('');
+    api.ethnoSurveys()
+      .then(list => { if (active) setSurveys(list); })
+      .catch(e => { if (active) setLoadError((e as Error).message); })
+      .finally(() => { if (active) setLoadingSurveys(false); });
+    return () => { active = false; };
+  }, [user.id, user.role]);
 
   const canEditTaxon = (taxon: Taxon) => user.role === 'admin'
     || (user.role === 'analyst' && Boolean(user.id) && taxon.ownerId === user.id);
   const selectable = useMemo(() => data.taxa.filter(canEditTaxon).sort((a, b) => a.scientificName.localeCompare(b.scientificName)), [data.taxa, user]);
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return data.taxa.flatMap(taxon => (taxon.knowledge || []).map(survey => ({ taxon, survey })))
+    const pairs = config.demo
+      ? data.taxa.flatMap(taxon => (taxon.knowledge || []).map(survey => ({ taxon, survey })))
+      : surveys.flatMap(survey => {
+        const taxon = data.taxa.find(t => t.id === survey.taxonId);
+        return taxon ? [{ taxon, survey }] : [];
+      });
+    return pairs
       .filter(({ taxon, survey }) => !needle || [taxon.scientificName, taxon.commonName, survey.interviewer,
         survey.localName, survey.municipality, survey.village].some(value => String(value || '').toLowerCase().includes(needle)))
       .sort((a, b) => (b.survey.interviewDate || '').localeCompare(a.survey.interviewDate || ''));
-  }, [data.taxa, query]);
+  }, [data.taxa, surveys, query]);
 
   function openNew() {
     setError('');
@@ -125,7 +146,10 @@ export default function Interviews({ data, user, onSave, onDelete }: {
       if (!editing.consentGiven) throw new Error('Para guardar una entrevista es necesario registrar el consentimiento otorgado.');
       if (editing.uses.some(use => !use.useCategory)) throw new Error('Cada uso reportado necesita una categoría.');
       setBusy(true);
-      await onSave(taxonId, { ...editing, taxonId });
+      const saved = await onSave(taxonId, { ...editing, taxonId });
+      if (!config.demo) setSurveys(current => current.some(item => item.knowledgeId === saved.knowledgeId)
+        ? current.map(item => item.knowledgeId === saved.knowledgeId ? saved : item)
+        : [...current, saved]);
       setEditing(null);
     } catch (e) {
       setError((e as Error).message);
@@ -139,7 +163,10 @@ export default function Interviews({ data, user, onSave, onDelete }: {
     if (!window.confirm(`¿Retirar la entrevista de ${taxon.scientificName} del ${dateLabel(survey.interviewDate)}?`)) return;
     setError('');
     setBusy(true);
-    try { await onDelete(taxon.id, survey); }
+    try {
+      await onDelete(taxon.id, survey);
+      if (!config.demo) setSurveys(current => current.filter(item => item.knowledgeId !== survey.knowledgeId));
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -160,6 +187,8 @@ export default function Interviews({ data, user, onSave, onDelete }: {
     </div>
 
     {error && !editing && <Notice error>{error}</Notice>}
+    {loadError && <Notice error>No pudimos cargar las entrevistas. {loadError}</Notice>}
+    {loadingSurveys && !surveys.length && <p className="muted">Cargando entrevistas…</p>}
     {!canWrite && <p className="muted">Puedes consultar las entrevistas; para editarlas se requiere el perfil de investigador responsable de la ficha.</p>}
 
     {rows.length ? <div className="interview-grid">{rows.map(({ taxon, survey }) => <article className="panel interview-card" key={survey.knowledgeId || `${taxon.id}-${survey.id}`}>

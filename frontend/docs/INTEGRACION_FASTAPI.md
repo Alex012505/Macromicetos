@@ -33,7 +33,7 @@ Una cuenta `analyst` no puede asignar otra persona como propietaria: el servidor
 
 Los adaptadores en `src/lib/record-contract.mjs` producen snake_case. Las fichas usan PUT JSON con `taxon`, `morphology`, `sources`, `knowledge` y `participants`. Los hallazgos usan PUT multipart: `payload` contiene `owner_id`, `location`, `event`, `occurrence`, `morphology`, `measurements`, `participants` y `multimedia`.
 
-Se conservan IDs estables durante reintentos. El backend guarda las entidades y las colecciones en una transacción. Una edición vuelve a poner el hallazgo en revisión; repetir el mismo PUT sin cambios no duplica fotos ni entidades.
+Se conservan IDs estables durante reintentos y ediciones. `morphology` y `measurements` aceptan `morphology_id`/`measurement_id`: el servidor actualiza esa fila en su lugar. Si el cliente no envía el ID, se empareja por padre + tipo, así que los clientes antiguos tampoco pierden el identificador. Solo se eliminan las filas ausentes del payload, y solo entonces se purgan sus decisiones de curaduría. El backend guarda las entidades y las colecciones en una transacción. Una edición vuelve a poner el hallazgo en revisión; repetir el mismo PUT sin cambios no duplica fotos ni entidades.
 
 La persistencia utiliza los modelos científicos originales y una tabla adicional `application_state` para propiedad y colecciones que no estaban representadas en el ORM original. Fuentes, entrevistas, medidas libres, participantes y créditos se conservan sin pérdida en esa tabla. Las entrevistas y los correos se omiten para perfiles sin autorización.
 

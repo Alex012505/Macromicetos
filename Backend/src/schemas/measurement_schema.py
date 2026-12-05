@@ -59,6 +59,7 @@ class MeasurementData(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    measurement_id: uuid.UUID | None = None
     event_id: uuid.UUID
     measurement_type: MeasurementType
     measurement_value: Decimal = Field(max_digits=10, decimal_places=4)

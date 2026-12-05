@@ -1,6 +1,6 @@
 import { createHttpClient, unwrapList, safeImageUrl, ApiError } from './http.mjs';
 import { readAccessToken, profileFromLogin } from './auth-session.mjs';
-import type { Taxon, Occurrence, User, Role, Status, PendingPhoto, PhotoMetadata, EthnoSurvey } from '../types';
+import type { Taxon, Occurrence, User, Role, Status, PendingPhoto, PhotoMetadata, EthnoSurvey, Measurement } from '../types';
 import { bundleForm, bundlePath, recordPayload, taxonPayload, normalizeMorphology, normalizeParticipants, fromFields, sourceFields, normalizeEthnoSurvey, ethnoSurveyPayload } from './record-contract.mjs';
 
 export const config = {
@@ -46,7 +46,8 @@ export function normalizeTaxon(raw: any): Taxon {
     morphology: normalizeMorphology(raw.morphology || raw.morphology_facts || []),
     participants: normalizeParticipants(raw.participants), sources: (raw.sources || []).map((s: any) => fromFields(s, sourceFields)),
     knowledge: (raw.knowledge || []).map(normalizeEthnoSurvey) as EthnoSurvey[],
-    image: safeImageUrl(raw.image || raw.image_url), status: status(raw.status) };
+    image: safeImageUrl(raw.image || raw.image_url), status: status(raw.status),
+    occurrenceCount: raw.occurrence_count == null && raw.occurrenceCount == null ? undefined : Number(raw.occurrence_count ?? raw.occurrenceCount) };
 }
 export function normalizeOccurrence(raw: any): Occurrence {
   if (!raw || typeof raw !== 'object') throw new ApiError('El servidor no devolvió el hallazgo guardado.');
@@ -69,7 +70,12 @@ export function normalizeOccurrence(raw: any): Occurrence {
     morphology: normalizeMorphology(raw.morphology || raw.morphology_facts || []), participants: normalizeParticipants(raw.participants),
     photos: (raw.multimedia || []).map(normalizePhoto),
     images: (raw.multimedia || []).map((m: any) => safeImageUrl(m.source_url || m.access_uri || m.url || m.image_url)).filter(Boolean),
-    measurements: (raw.measurements || []).map((m: any) => ({ type: m.measurement_type, value: String(m.measurement_value ?? ''), unit: m.measurement_unit ?? '', method: m.measurement_method ?? '', remarks: m.measurement_remarks ?? '' })),
+    measurements: (raw.measurements || []).map((m: any): Measurement => {
+      const measurement: Measurement = { type: m.measurement_type, value: String(m.measurement_value ?? ''), unit: m.measurement_unit ?? '', method: m.measurement_method ?? '', remarks: m.measurement_remarks ?? '' };
+      const measurementId = id(m.measurement_id || m.id);
+      if (measurementId) measurement.id = measurementId;
+      return measurement;
+    }),
   };
 }
 export function normalizeUser(raw: any): User {
@@ -80,10 +86,39 @@ export function normalizeUser(raw: any): User {
     role: roles.includes(incoming) ? incoming : 'viewer' };
 }
 export const api = {
-  async taxa(search = '') { return unwrapList(await http.request(`/taxa${search ? `?search=${encodeURIComponent(search)}` : ''}`)).map(normalizeTaxon); },
+  async taxa(search = '') {
+    const items: Taxon[] = [];
+    const limit = 1000;
+    for (let offset = 0; ;) {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      if (search) params.set('search', search);
+      const data = await http.request(`/taxa?${params.toString()}`);
+      const page = unwrapList(data).map(normalizeTaxon);
+      items.push(...page);
+      const total = Number((data as any)?.total ?? items.length);
+      offset += page.length;
+      if (!page.length || offset >= total) break;
+    }
+    return items;
+  },
   async taxon(taxonId: string) { return normalizeTaxon(await http.request(`/taxa/${encodeURIComponent(taxonId)}`)); },
-  async occurrences() { return config.occurrencesPath ? unwrapList(await http.request(config.occurrencesPath)).map(normalizeOccurrence) : []; },
+  async taxonOccurrences(taxonId: string) {
+    return unwrapList(await http.request(`/taxa/${encodeURIComponent(taxonId)}/occurrences`)).map(normalizeOccurrence);
+  },
+  async occurrences(limit = 200, offset = 0, ownerId = '') {
+    if (!config.occurrencesPath) return { items: [] as Occurrence[], total: 0 };
+    const path = config.occurrencesPath;
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (ownerId) params.set('owner_id', ownerId);
+    const data = await http.request(`${path}${path.includes('?') ? '&' : '?'}${params.toString()}`);
+    const items = unwrapList(data).map(normalizeOccurrence);
+    return { items, total: Number((data as any)?.total ?? items.length) };
+  },
   async occurrence(occurrenceId: string) { return normalizeOccurrence(await http.request(`/occurrences/${encodeURIComponent(occurrenceId)}`)); },
+  async ethnoSurveys(taxonId?: string) {
+    const path = `/ethno-surveys${taxonId ? `?taxon_id=${encodeURIComponent(taxonId)}` : ''}`;
+    return unwrapList(await http.request(path)).map(normalizeEthnoSurvey) as EthnoSurvey[];
+  },
   async curationQueue(status: Exclude<Status, 'unknown'> = 'pending') {
     if (!config.curationQueuePath) throw new ApiError('El backend debe definir la cola de curaduría.');
     const path = config.curationQueuePath;
@@ -114,6 +149,9 @@ export const api = {
   },
   register(body: { email: string; password: string; first_name: string; last_name: string }) {
     return http.request('/auth/register', { method: 'POST', body, auth: false });
+  },
+  resetPassword(body: { email: string; code: string; new_password: string }) {
+    return http.request('/auth/reset-password', { method: 'POST', body, auth: false });
   },
   async createTaxon(taxon: Taxon) {
     if (config.taxonBundlePath) {

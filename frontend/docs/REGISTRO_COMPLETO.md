@@ -23,6 +23,8 @@ Los UUID, auditoría, credenciales, verificación y activación de personas, rut
 
 El diagrama PDF recibido sitúa algunas mediciones en `measurement_or_fact`. Para la morfología se sigue el SQL más específico recibido: `ecological.morphology_fact`, con `taxon_id` o `occurrence_id`. El cliente envía solo uno de esos enlaces por rasgo y deja las medidas ambientales en su entidad independiente. Esta decisión evita mezclar descripciones generales con mediciones de especímenes.
 
+Los rasgos morfológicos y las medidas ambientales conservan su UUID entre ediciones. El cliente devuelve `morphology_id`/`measurement_id` y el servidor actualiza la fila en lugar de recrearla; un cliente antiguo que no envíe el ID se empareja por padre + tipo. Solo se eliminan las filas ausentes del payload, de modo que una edición normal no borra las decisiones de curaduría asociadas.
+
 ## Experiencia de registro
 
 1. Hallazgo y fotos: taxón opcional, tipo de registro, identificación, sustrato, notas y fotografías.

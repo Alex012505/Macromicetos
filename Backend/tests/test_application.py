@@ -14,6 +14,7 @@ from models.CurationDecision import CurationDecision
 from models.ApplicationState import ApplicationState
 from models.Event import Event
 from models.Location import Location
+from models.MorphologyFact import MorphologyFact
 from models.Multimedia import Multimedia
 from models.Occurrence import Occurrence
 from models.UserWeb import UserWeb
@@ -80,7 +81,8 @@ def test_registration_login_and_real_profile(client):
 def test_anonymous_visitor_reads_catalogue_but_private_routes_require_login(client, accounts):
     for path in ("/taxa", "/occurrences"):
         assert client.get(path).status_code == 200
-    assert all("knowledge" not in item for item in client.get("/taxa").json())
+    assert client.get("/taxa").json() == {"items": [], "total": 0}
+    assert client.get("/occurrences").json() == {"items": [], "total": 0}
     for path in ("/users", "/curation/queue", "/ethno-surveys"):
         assert client.get(path).status_code == 401
     assert client.put(f"/taxon-bundles/{uid()}", json={}).status_code == 401
@@ -92,6 +94,50 @@ def test_anonymous_visitor_reads_catalogue_but_private_routes_require_login(clie
     assert client.get("/auth/me", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
     forged = expired.rsplit(".", 1)[0] + ".incorrectsignature"
     assert client.get("/auth/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+
+
+def test_list_endpoints_return_paginated_summaries(client, accounts):
+    body = taxon_bundle()
+    saved = client.put(f"/taxon-bundles/{body['taxon']['taxon_id']}", json=body,
+                       headers=accounts["alice"]["headers"]).json()
+    record = record_bundle(saved["taxon_id"])
+    assert put_record(client, record, accounts["alice"]).status_code == 200
+
+    listing = client.get("/taxa", headers=accounts["viewer"]["headers"]).json()
+    assert listing["total"] == 1 and len(listing["items"]) == 1
+    item = listing["items"][0]
+    assert item["taxon_id"] == saved["taxon_id"]
+    assert item["occurrence_count"] == 1 and item["image"] is None
+    assert not {"sources", "knowledge", "morphology", "participants"} & set(item)
+    assert "private@example.org" not in json.dumps(item)
+
+    page = client.get("/taxa?limit=1&offset=1", headers=accounts["viewer"]["headers"]).json()
+    assert page == {"items": [], "total": 1}
+
+    records = client.get("/occurrences", headers=accounts["viewer"]["headers"]).json()
+    assert records["total"] == 1 and len(records["items"]) == 1
+    summary = records["items"][0]
+    assert summary["event"]["location"]["state_province"] == "Meta"
+    assert not {"morphology", "measurements", "participants"} & set(summary)
+    assert "private@example.org" not in json.dumps(summary)
+
+    mine = client.get(f"/occurrences?owner_id={accounts['alice']['id']}",
+                      headers=accounts["viewer"]["headers"]).json()
+    assert mine["total"] == 1 and mine["items"][0]["occurrence_id"] == summary["occurrence_id"]
+    other = client.get(f"/occurrences?owner_id={accounts['bob']['id']}",
+                       headers=accounts["viewer"]["headers"]).json()
+    assert other == {"items": [], "total": 0}
+
+    # The detail routes keep the full payload used by the forms.
+    detail = client.get(f"/occurrences/{summary['occurrence_id']}",
+                        headers=accounts["viewer"]["headers"]).json()
+    assert detail["event"]["location"]["state_province"] == "Meta"
+    assert detail["measurements"][0]["measurement_type"] == "temperature"
+
+    species_records = client.get(f"/taxa/{saved['taxon_id']}/occurrences",
+                                 headers=accounts["viewer"]["headers"]).json()
+    assert len(species_records) == 1
+    assert species_records[0]["measurements"][0]["measurement_type"] == "temperature"
 
 
 def test_taxon_full_form_survives_round_trip_and_redacts_interviews(client, accounts):
@@ -243,7 +289,8 @@ def test_full_record_identity_photos_and_idempotent_retry(client, accounts):
     public = client.get(f"/occurrences/{saved['occurrence_id']}", headers=accounts["viewer"]["headers"]).json()
     assert "private@example.org" not in json.dumps(public)
     assert "snapshot" not in public
-    assert len(client.get("/occurrences", headers=accounts["viewer"]["headers"]).json()) == 1
+    listing = client.get("/occurrences", headers=accounts["viewer"]["headers"]).json()
+    assert listing["total"] == 1 and len(listing["items"]) == 1
     assert put_record(client, body, accounts["bob"], {media_id: picture()}).status_code == 403
 
 
@@ -431,4 +478,113 @@ def test_cors_and_persistent_restart(client, accounts):
     from fastapi.testclient import TestClient
     from main import app
     with TestClient(app) as restarted:
-        assert len(restarted.get("/occurrences", headers=accounts["alice"]["headers"]).json()) == 1
+        assert len(restarted.get("/occurrences", headers=accounts["alice"]["headers"]).json()["items"]) == 1
+
+
+def test_morphology_edit_preserves_id_and_curation_decision(client, accounts):
+    body = taxon_bundle()
+    path = f"/taxon-bundles/{body['taxon']['taxon_id']}"
+    saved = client.put(path, json=body, headers=accounts["alice"]["headers"]).json()
+    fact_id = saved["morphology"][0]["morphology_id"]
+
+    decision = client.post("/legacy/curations", headers=accounts["admin"]["headers"], json={
+        "entity_type": "morphology_fact", "entity_id": fact_id,
+        "new_status": "verified", "comment": "Revisado",
+    })
+    assert decision.status_code == 201, decision.text
+
+    body["morphology"] = [{
+        "morphology_id": fact_id, "taxon_id": body["taxon"]["taxon_id"],
+        "measurement_type": "color_sombrero", "measurement_value": "Marrón",
+    }]
+    updated = client.put(path, json=body, headers=accounts["alice"]["headers"])
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["morphology"][0]["morphology_id"] == fact_id
+
+    body["morphology"][0].update(measurement_type="forma_sombrero", measurement_value="Convexa")
+    changed = client.put(path, json=body, headers=accounts["alice"]["headers"])
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["morphology"][0]["morphology_id"] == fact_id
+    assert changed.json()["morphology"][0]["measurement_type"] == "forma_sombrero"
+
+    with SessionLocal() as db:
+        assert db.get(MorphologyFact, uuid.UUID(fact_id)) is not None
+        assert db.scalar(select(func.count()).select_from(CurationDecision).where(
+            CurationDecision.entity_type == "morphology_fact",
+            CurationDecision.entity_id == uuid.UUID(fact_id),
+        )) == 1
+
+
+def test_legacy_morphology_payload_keeps_existing_id(client, accounts):
+    body = taxon_bundle()
+    path = f"/taxon-bundles/{body['taxon']['taxon_id']}"
+    saved = client.put(path, json=body, headers=accounts["alice"]["headers"]).json()
+    fact_id = saved["morphology"][0]["morphology_id"]
+
+    # The payload still has no morphology_id: the natural key adopts the row.
+    again = client.put(path, json=body, headers=accounts["alice"]["headers"])
+    assert again.status_code == 200, again.text
+    assert again.json()["morphology"][0]["morphology_id"] == fact_id
+
+
+def test_taxon_morphology_change_is_audited(client, accounts):
+    body = taxon_bundle()
+    path = f"/taxon-bundles/{body['taxon']['taxon_id']}"
+    saved = client.put(path, json=body, headers=accounts["alice"]["headers"]).json()
+    fact_id = saved["morphology"][0]["morphology_id"]
+
+    with SessionLocal() as db:
+        before = db.scalar(select(func.count()).select_from(CurationDecision).where(
+            CurationDecision.entity_type == "taxon_ref"))
+    body["morphology"][0].update(morphology_id=fact_id, measurement_value="Negro")
+    assert client.put(path, json=body, headers=accounts["alice"]["headers"]).status_code == 200
+    with SessionLocal() as db:
+        after = db.scalar(select(func.count()).select_from(CurationDecision).where(
+            CurationDecision.entity_type == "taxon_ref"))
+    assert after == before + 1
+
+
+def test_morphology_id_cannot_be_reused_by_another_taxon(client, accounts):
+    first = taxon_bundle()
+    saved = client.put(f"/taxon-bundles/{first['taxon']['taxon_id']}",
+                       json=first, headers=accounts["alice"]["headers"]).json()
+    fact_id = saved["morphology"][0]["morphology_id"]
+
+    other = taxon_bundle()
+    other["taxon"]["scientific_name"] = "Lentinus crinitus"
+    other["morphology"] = [{
+        "morphology_id": fact_id, "taxon_id": other["taxon"]["taxon_id"],
+        "measurement_type": "color_sombrero", "measurement_value": "Gris",
+    }]
+    response = client.put(f"/taxon-bundles/{other['taxon']['taxon_id']}",
+                          json=other, headers=accounts["alice"]["headers"])
+    assert response.status_code == 422
+
+
+def test_removed_morphology_fact_is_deleted(client, accounts):
+    body = taxon_bundle()
+    path = f"/taxon-bundles/{body['taxon']['taxon_id']}"
+    saved = client.put(path, json=body, headers=accounts["alice"]["headers"]).json()
+    fact_id = saved["morphology"][0]["morphology_id"]
+
+    body["morphology"] = []
+    assert client.put(path, json=body, headers=accounts["alice"]["headers"]).status_code == 200
+    with SessionLocal() as db:
+        assert db.get(MorphologyFact, uuid.UUID(fact_id)) is None
+
+
+def test_measurement_ids_survive_record_edits(client, accounts):
+    body = record_bundle()
+    saved = put_record(client, body, accounts["alice"]).json()
+    measurement_id = saved["measurements"][0]["measurement_id"]
+
+    legacy = put_record(client, body, accounts["alice"])
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["measurements"][0]["measurement_id"] == measurement_id
+
+    body["measurements"][0]["measurement_id"] = measurement_id
+    body["measurements"][0]["measurement_value"] = 27
+    updated = put_record(client, body, accounts["alice"])
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["measurements"][0]["measurement_id"] == measurement_id
+    assert updated.json()["measurements"][0]["measurement_value"] == 27

@@ -10,7 +10,7 @@ from sqlalchemy import text
 from Security import require_admin
 from database.Base import SessionLocal, initialize_database
 from routers import ALL_ROUTERS, auth, application
-from settings import CORS_ORIGINS, MEDIA_ROOT
+from settings import CORS_ORIGINS, DOCS_ENABLED, MEDIA_ROOT
 
 
 @asynccontextmanager
@@ -20,7 +20,15 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Macromicetos API", version="2.0.0", lifespan=lifespan)
+# Interactive docs and the raw schema are off outside development: they expose
+# every route, including the admin-only /legacy tree. Set DOCS_ENABLED=true only
+# if you also protect these paths in the reverse proxy.
+app = FastAPI(
+    title="Macromicetos API", version="2.0.0", lifespan=lifespan,
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
+)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
                    allow_credentials=False, allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
                    allow_headers=["Authorization", "Content-Type", "Accept"])
@@ -31,7 +39,8 @@ app.include_router(application.router)
 # operations cannot bypass the ownership rules of the new application endpoints.
 for router in ALL_ROUTERS:
     if router is not auth.router:
-        app.include_router(router, prefix="/legacy", dependencies=[Depends(require_admin)])
+        app.include_router(router, prefix="/legacy", dependencies=[Depends(require_admin)],
+                           include_in_schema=False)
 
 app.mount("/media", StaticFiles(directory=str(MEDIA_ROOT), check_dir=False), name="media")
 

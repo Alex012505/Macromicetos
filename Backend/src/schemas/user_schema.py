@@ -21,6 +21,12 @@ class ChangePasswordInput(BaseModel):
     old_password: str
     new_password: str = Field(min_length=8)
 
+
+class ResetPasswordInput(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=1, max_length=32)
+    new_password: str = Field(min_length=8)
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "Bearer"

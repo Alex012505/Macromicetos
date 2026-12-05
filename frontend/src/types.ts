@@ -9,11 +9,12 @@ export interface Taxon {
   rank?: string; specificEpithet?: string; externalTaxonId?: string;
   morphology?: MorphologyFact[]; sources?: ScientificSource[];
   knowledge?: EthnoSurvey[]; participants?: Participant[];
+  occurrenceCount?: number;
 }
 export interface MorphologyFact {
-  type: string; value: string; unit?: string; determinedDate?: string; remarks?: string;
+  id?: string; type: string; value: string; unit?: string; determinedDate?: string; remarks?: string;
 }
-export interface Measurement { type: string; value: string; unit: string; method?: string; remarks?: string }
+export interface Measurement { id?: string; type: string; value: string; unit: string; method?: string; remarks?: string }
 export interface PhotoMetadata {
   id?: string; url: string; fileName?: string; photoType: string; photographer?: string;
   license?: string; rightsHolder?: string; mimeFormat?: string; sourceUrl?: string;
@@ -57,6 +58,6 @@ export interface Occurrence {
   basisOfRecord?: string; externalOccurrenceId?: string; occurrenceDate?: string;
   morphology?: MorphologyFact[]; photos?: PhotoMetadata[]; participants?: Participant[];
 }
-export interface Dataset { taxa: Taxon[]; occurrences: Occurrence[]; users: User[] }
+export interface Dataset { taxa: Taxon[]; occurrences: Occurrence[]; users: User[]; taxaTotal?: number; occurrencesTotal?: number }
 export const roleNames: Record<Role, string> = { viewer: 'Visitante', analyst: 'Investigador', curator: 'Curador', admin: 'Administrador' };
 export const statusNames: Record<Status, string> = { verified: 'Verificado', pending: 'En revisión', rejected: 'Requiere ajustes', unknown: 'Sin estado' };

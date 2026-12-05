@@ -3,7 +3,7 @@ import csv
 import io
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,17 +14,18 @@ from models.UserWeb import UserWeb
 from routers.application.common import find, mutation
 from schemas.bundles import TaxonBundle
 from schemas.taxon_schema import TaxonRefInput
-from services.application import complete, save_taxon
+from services.application import (
+    complete, save_taxon, taxon_occurrence_details, taxa_page,
+)
 
 router = APIRouter(tags=["taxa"])
 
 
 @router.get("/taxa")
-def taxa(request: Request, search: str = "", db: Session = Depends(get_db), user=Depends(get_optional_user)):
-    query = select(TaxonRef).order_by(TaxonRef.scientific_name)
-    if search:
-        query = query.where(TaxonRef.scientific_name.ilike(f"%{search}%") | TaxonRef.common_name_es.ilike(f"%{search}%"))
-    return [complete(db, "taxon_ref", row, user, str(request.base_url)) for row in db.scalars(query).all()]
+def taxa(request: Request, search: str = "", limit: int = Query(200, ge=1, le=2000),
+         offset: int = Query(0, ge=0), db: Session = Depends(get_db),
+         user=Depends(get_optional_user)):
+    return taxa_page(db, search, limit, offset, user, str(request.base_url))
 
 
 @router.get("/taxa/export")
@@ -41,6 +42,13 @@ def taxa_export(db: Session = Depends(get_db)):
 @router.get("/taxa/{taxon_id}")
 def taxon(taxon_id: uuid.UUID, request: Request, db: Session = Depends(get_db), user=Depends(get_optional_user)):
     return complete(db, "taxon_ref", find(db, TaxonRef, taxon_id), user, str(request.base_url))
+
+
+@router.get("/taxa/{taxon_id}/occurrences")
+def taxon_occurrences(taxon_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
+                      user=Depends(get_optional_user)):
+    find(db, TaxonRef, taxon_id)
+    return taxon_occurrence_details(db, taxon_id, user, str(request.base_url))
 
 
 @router.post("/taxa", status_code=201)

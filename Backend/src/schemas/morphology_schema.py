@@ -20,10 +20,16 @@ class MorphologyInput(BaseModel):
 
 
 class MorphologyData(MorphologyInput):
-    """Morphology payload used inside the complete forms."""
+    """Morphology payload used inside the complete forms.
+
+    ``morphology_id`` is optional for backward compatibility: when present the
+    row is updated in place; when absent it is matched by taxon/occurrence and
+    measurement type so existing identifiers survive the edit.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
+    morphology_id: uuid.UUID | None = None
     measurement_value: str = Field(min_length=1, max_length=2000)
 
 

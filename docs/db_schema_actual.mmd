@@ -1,0 +1,350 @@
+%% Base de datos: macromicetos
+%% Esquemas: shared, ecological, socioecological, bibliographic, curaduria, public
+%% Cada entidad muestra su tabla y su esquema entre corchetes.
+%% Cardinalidades: || = uno, |o = cero o uno, o{ = cero o muchos.
+erDiagram
+
+    %% ===== Esquema shared =====
+    %% [shared] event_party
+    EVENT_PARTY["shared.event_party"] {
+        uuid event_id PK, FK
+        uuid party_id PK, FK
+        text party_role
+        boolean is_primary
+        timestamptz created_at
+    }
+    %% [shared] media_party
+    MEDIA_PARTY["shared.media_party"] {
+        uuid media_id PK, FK
+        uuid party_id PK, FK
+        text party_role
+        boolean is_primary
+        timestamptz created_at
+    }
+    %% [shared] occurrence_party
+    OCCURRENCE_PARTY["shared.occurrence_party"] {
+        uuid occurrence_id PK, FK
+        uuid party_id PK, FK
+        text party_role
+        boolean is_primary
+        timestamptz created_at
+    }
+    %% [shared] party
+    PARTY["shared.party"] {
+        uuid party_id PK
+        text given_name
+        text family_name
+        text display_name
+        text orcid
+        text affiliation
+        text contact_email
+        boolean is_verified
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [shared] taxon_party
+    TAXON_PARTY["shared.taxon_party"] {
+        uuid taxon_id PK, FK
+        uuid party_id PK, FK
+        timestamptz created_at
+    }
+    %% [shared] taxon_ref
+    TAXON_REF["shared.taxon_ref"] {
+        uuid taxon_id PK
+        text scientific_name
+        taxon_rank_enum taxon_rank
+        text kingdom
+        text phylum
+        text class
+        text order
+        text family
+        text genus
+        text specific_epithet
+        text external_taxon_id
+        text common_name_es
+        text taxon_remarks
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    %% ===== Esquema ecological =====
+    %% [ecological] event
+    EVENT["ecological.event"] {
+        uuid event_id PK
+        uuid location_id FK
+        event_type_enum event_type
+        text field_number
+        date event_date
+        text event_time
+        text recorded_by
+        sampling_protocol_enum sampling_protocol
+        text sampling_effort
+        text event_remarks
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [ecological] location
+    LOCATION["ecological.location"] {
+        uuid location_id PK
+        text country
+        varchar country_code
+        text state_province
+        text municipality
+        text locality
+        numeric decimal_latitude
+        numeric decimal_longitude
+        numeric coordinate_uncertainty_m
+        numeric elevation_m
+        text geodetic_datum
+        text habitat
+        text location_remarks
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [ecological] measurement_or_fact
+    MEASUREMENT_OR_FACT["ecological.measurement_or_fact"] {
+        uuid measurement_id PK
+        uuid event_id FK
+        measurement_type_enum measurement_type
+        numeric measurement_value
+        text measurement_unit
+        timestamptz measurement_determined_date
+        text measurement_method
+        text measurement_remarks
+        timestamptz created_at
+    }
+    %% [ecological] morphology_fact
+    MORPHOLOGY_FACT["ecological.morphology_fact"] {
+        uuid morphology_id PK
+        uuid taxon_id FK
+        uuid occurrence_id FK
+        morphology_type_enum measurement_type
+        text measurement_value
+        text measurement_unit
+        date measurement_determined_date
+        text measurement_remarks
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [ecological] multimedia
+    MULTIMEDIA["ecological.multimedia"] {
+        uuid media_id PK
+        uuid occurrence_id FK
+        photo_type_enum photo_type
+        text file_name
+        text file_path
+        text source_url
+        char sha256_hash
+        text media_type
+        text mime_format
+        capture_device_enum captured_with
+        text photographer
+        timestamptz capture_date
+        smallint width_px
+        smallint height_px
+        numeric blur_score
+        boolean qc_passed
+        text license
+        text rights_holder
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [ecological] occurrence
+    OCCURRENCE["ecological.occurrence"] {
+        uuid occurrence_id PK
+        uuid event_id FK
+        uuid taxon_id FK
+        text external_occurrence_id
+        basis_of_record_enum basis_of_record
+        text recorded_by
+        timestamptz event_date
+        occurrence_status_enum occurrence_status
+        smallint individual_count
+        text occurrence_remarks
+        text verbatim_scientific_name
+        id_qualifier_enum identification_qualifier
+        text identified_by
+        date date_identified
+        text substrate
+        text associated_organisms
+        text associated_references
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    %% ===== Esquema socioecological =====
+    %% [socioecological] ethno_source
+    ETHNO_SOURCE["socioecological.ethno_source"] {
+        uuid ethno_source_id PK
+        timestamptz interview_date
+        text interviewer
+        boolean consent_given
+        consent_type_enum consent_type
+        anonymity_level_enum anonymity_level
+        text state_province
+        text municipality
+        text village
+        occupation_enum occupation
+        age_range_enum age_range
+        gender_enum gender
+        text remarks
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [socioecological] ethno_taxon_knowledge
+    ETHNO_TAXON_KNOWLEDGE["socioecological.ethno_taxon_knowledge"] {
+        uuid ethno_know_id PK
+        uuid ethno_source_id FK
+        uuid taxon_id FK
+        boolean knows_fungi
+        text local_name
+        learning_source_enum learning_source
+        text recognition_cues
+        text found_in_places
+        text seasonality
+        text months
+        text safety_practices
+        text myths_stories
+        cultural_identity_enum cultural_identity
+        text recommendations
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [socioecological] ethno_use
+    ETHNO_USE["socioecological.ethno_use"] {
+        uuid ethno_use_id PK
+        uuid ethno_know_id FK
+        boolean uses_fungi
+        ethno_use_category_enum use_category
+        text preparation_method
+        text ailment
+        text dosage
+        text contraindications
+        importance_enum importance
+        timestamptz created_at
+        timestamptz updated_at
+        uuid taxon_id FK
+    }
+
+    %% ===== Esquema bibliographic =====
+    %% [bibliographic] scientific_ecology
+    SCIENTIFIC_ECOLOGY["bibliographic.scientific_ecology"] {
+        uuid sci_eco_id PK
+        uuid taxon_id FK
+        uuid source_id FK
+        text habitat_reported
+        text substrate_reported
+        text seasonality
+        text region_reported
+        text notes
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [bibliographic] scientific_source
+    SCIENTIFIC_SOURCE["bibliographic.scientific_source"] {
+        uuid source_id PK
+        source_type_enum source_type
+        text citation_apa
+        smallint pub_year
+        text title
+        text authors
+        text journal_or_publisher
+        text doi
+        text url
+        region_scope_enum region_scope
+        quality_level_enum quality_level
+        text notes
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    %% [bibliographic] scientific_taxon_link
+    SCIENTIFIC_TAXON_LINK["bibliographic.scientific_taxon_link"] {
+        uuid taxon_source_link_id PK
+        uuid taxon_id FK
+        uuid source_id FK
+        mention_type_enum mention_type
+        evidence_strength_enum evidence_strength
+        text location_in_source
+        text notes
+        timestamptz created_at
+    }
+    %% [bibliographic] scientific_use
+    SCIENTIFIC_USE["bibliographic.scientific_use"] {
+        uuid sci_use_id PK
+        uuid taxon_id FK
+        uuid source_id FK
+        sci_use_category_enum use_category
+        evidence_type_enum evidence_type
+        text claimed_effect
+        text method_summary
+        text key_result
+        text safety_notes
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    %% ===== Esquema curaduria =====
+    %% [curaduria] curation_decision
+    CURATION_DECISION["curaduria.curation_decision"] {
+        uuid decision_id PK
+        curable_entity_enum entity_type
+        uuid entity_id
+        uuid decided_by FK
+        curation_status_enum previous_status
+        curation_status_enum new_status
+        text comment
+        timestamptz created_at
+    }
+
+    %% ===== Esquema public =====
+    %% [public] application_state
+    APPLICATION_STATE["public.application_state"] {
+        varchar entity_type PK
+        uuid entity_id PK
+        uuid owner_id FK
+        uuid created_by_id FK
+        json payload
+    }
+    %% [public] user_web
+    USER_WEB["public.user_web"] {
+        uuid user_web_id PK
+        text first_name
+        text last_name
+        varchar email
+        text password_hash
+        user_role_enum role
+    }
+
+    %% ===== Relaciones (claves foráneas) =====
+    SCIENTIFIC_SOURCE ||--o{ SCIENTIFIC_ECOLOGY : source_id
+    TAXON_REF ||--o{ SCIENTIFIC_ECOLOGY : taxon_id
+    TAXON_REF ||--o{ SCIENTIFIC_TAXON_LINK : taxon_id
+    SCIENTIFIC_SOURCE ||--o{ SCIENTIFIC_TAXON_LINK : source_id
+    SCIENTIFIC_SOURCE ||--o{ SCIENTIFIC_USE : source_id
+    TAXON_REF ||--o{ SCIENTIFIC_USE : taxon_id
+    USER_WEB |o--o{ CURATION_DECISION : decided_by
+    LOCATION ||--o{ EVENT : location_id
+    EVENT ||--o{ MEASUREMENT_OR_FACT : event_id
+    TAXON_REF |o--o{ MORPHOLOGY_FACT : taxon_id
+    OCCURRENCE |o--o{ MORPHOLOGY_FACT : occurrence_id
+    OCCURRENCE ||--o{ MULTIMEDIA : occurrence_id
+    TAXON_REF |o--o{ OCCURRENCE : taxon_id
+    EVENT ||--o{ OCCURRENCE : event_id
+    USER_WEB |o--o{ APPLICATION_STATE : owner_id
+    USER_WEB |o--o{ APPLICATION_STATE : created_by_id
+    EVENT ||--o{ EVENT_PARTY : event_id
+    PARTY ||--o{ EVENT_PARTY : party_id
+    PARTY ||--o{ MEDIA_PARTY : party_id
+    MULTIMEDIA ||--o{ MEDIA_PARTY : media_id
+    PARTY ||--o{ OCCURRENCE_PARTY : party_id
+    OCCURRENCE ||--o{ OCCURRENCE_PARTY : occurrence_id
+    TAXON_REF ||--o{ TAXON_PARTY : taxon_id
+    PARTY ||--o{ TAXON_PARTY : party_id
+    TAXON_REF |o--o{ ETHNO_TAXON_KNOWLEDGE : taxon_id
+    ETHNO_SOURCE ||--o{ ETHNO_TAXON_KNOWLEDGE : ethno_source_id
+    ETHNO_TAXON_KNOWLEDGE ||--o{ ETHNO_USE : ethno_know_id
+    TAXON_REF |o--o{ ETHNO_USE : taxon_id
+
+    %% application_state.entity_id y curation_decision.entity_id son polimórficos:
+    %% apuntan a taxon_ref u occurrence según entity_type.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, Download, ImagePlus, Pencil } from 'lucide-react';
 import { api, config } from '../lib/api';
 import { createSpeciesPdf, downloadBlob } from '../lib/downloads';
@@ -16,24 +16,38 @@ export default function SpeciesDetail({ taxon, taxonId, records, onBack, onEdit,
   onEditTaxon?: (t: Taxon) => void; onUpload?: (o: Occurrence) => void; canEditRecord: (o: Occurrence) => boolean; canReadSensitive: boolean;
 }) {
   const [loaded, setLoaded] = useState<Taxon>(); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const [related, setRelated] = useState<Occurrence[]>();
   const [pdfBusy, setPdfBusy] = useState(false); const [pdfMessage, setPdfMessage] = useState('');
   const [tab, setTab] = useState<Tab>('Taxonomía'); const [selectedId, setSelectedId] = useState('');
   const t = loaded || taxon;
   useEffect(() => {
-    setLoaded(undefined); setError(''); setTab('Taxonomía'); setSelectedId(''); setPdfMessage('');
+    setLoaded(undefined); setRelated(undefined); setError(''); setTab('Taxonomía'); setSelectedId(''); setPdfMessage('');
     if (config.demo) return;
     let active = true; setBusy(true);
-    api.taxon(taxonId).then(t => { if (active) setLoaded(t); }).catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setBusy(false); });
+    api.taxon(taxonId)
+      .then(t => { if (active) setLoaded(t); })
+      .catch(e => { if (active) setError(e.message); })
+      .finally(() => { if (active) setBusy(false); });
+    // If this auxiliary call fails, the sheet still works with the loaded page.
+    api.taxonOccurrences(taxonId)
+      .then(occurrences => { if (active) setRelated(occurrences); })
+      .catch(() => {});
     return () => { active = false; };
   }, [taxonId, taxon]);
+  // Records saved from this sheet are appended without refetching the species.
+  const occurrences = useMemo(() => {
+    const base = related ?? (t ? records.filter(o => o.taxonId === t.id) : []);
+    if (!t) return base;
+    const extras = records.filter(o => o.taxonId === t.id && !base.some(item => item.id === o.id));
+    return extras.length ? [...extras, ...base] : base;
+  }, [related, records, t?.id]);
   async function pdf() {
     if (!t) return; setPdfBusy(true); setPdfMessage('');
-    try { const result = await createSpeciesPdf(t, records); downloadBlob(result.blob, result.filename); setPdfMessage(result.warnings.length ? `Ficha descargada. No se pudieron incorporar ${result.warnings.length} fotografías; comprueba su disponibilidad y vuelve a descargarla.` : 'Ficha PDF descargada con los datos y fotografías disponibles.'); }
+    try { const result = await createSpeciesPdf(t, occurrences); downloadBlob(result.blob, result.filename); setPdfMessage(result.warnings.length ? `Ficha descargada. No se pudieron incorporar ${result.warnings.length} fotografías; comprueba su disponibilidad y vuelve a descargarla.` : 'Ficha PDF descargada con los datos y fotografías disponibles.'); }
     catch { setPdfMessage('No se pudo generar la ficha PDF. Intenta de nuevo.'); } finally { setPdfBusy(false); }
   }
   if (busy) return <Busy />;
   if (!t) return <><button className="text-button" onClick={onBack}><ChevronLeft size={17} />Volver al catálogo</button>{error ? <Notice error>{error}</Notice> : <Empty title="No encontramos esta especie" />}</>;
-  const occurrences = records.filter(o => o.taxonId === t.id);
   const selected = occurrences.find(o => o.id === selectedId) || occurrences[0];
   const images = [...new Set([t.image, ...occurrences.flatMap(o => o.images)].filter((u): u is string => Boolean(u)))];
   const allowedTabs = tabs.filter(name => name !== 'Socioecología' || canReadSensitive);

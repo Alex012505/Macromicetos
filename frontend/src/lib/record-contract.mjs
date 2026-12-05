@@ -8,10 +8,15 @@ export const knowledgeFields = { knowsFungi: 'knows_fungi', localName: 'local_na
 export const useFields = { id: 'use_id', useCategory: 'use_category', importance: 'importance', preparationMethod: 'preparation_method', ailment: 'ailment', dosage: 'dosage', contraindications: 'contraindications', usesFungi: 'uses_fungi' };
 export const fromFields = (value, mapping) => Object.fromEntries(Object.entries(mapping).map(([front, back]) => [front, value[back] ?? value[front] ?? '']));
 export function morphologyPayload(facts, link) {
-  return (facts || []).map(m => ({ ...link, measurement_type: m.type, measurement_value: m.value.trim(), measurement_unit: nullable(m.unit), measurement_determined_date: nullable(m.determinedDate), measurement_remarks: nullable(m.remarks) }));
+  return (facts || []).map(m => ({ ...link, morphology_id: m.id || null, measurement_type: m.type, measurement_value: m.value.trim(), measurement_unit: nullable(m.unit), measurement_determined_date: nullable(m.determinedDate), measurement_remarks: nullable(m.remarks) }));
 }
 export function normalizeMorphology(facts = []) {
-  return facts.map(m => ({ type: m.measurement_type ?? m.type, value: m.measurement_value ?? m.value, unit: m.measurement_unit ?? m.unit ?? '', determinedDate: m.measurement_determined_date ?? m.determinedDate ?? '', remarks: m.measurement_remarks ?? m.remarks ?? '' }));
+  return facts.map(m => {
+    const fact = { type: m.measurement_type ?? m.type, value: m.measurement_value ?? m.value, unit: m.measurement_unit ?? m.unit ?? '', determinedDate: m.measurement_determined_date ?? m.determinedDate ?? '', remarks: m.measurement_remarks ?? m.remarks ?? '' };
+    const factId = m.morphology_id ?? m.id;
+    if (factId) fact.id = factId;
+    return fact;
+  });
 }
 export function participantsPayload(participants = []) {
   return participants.map(p => ({ party: { party_id: p.partyId || p.id, ...mapFields(p, { givenName: 'given_name', familyName: 'family_name', displayName: 'display_name', orcid: 'orcid', affiliation: 'affiliation', contactEmail: 'contact_email' }) }, party_role: p.role, scope: p.scope, is_primary: !!p.isPrimary }));
@@ -26,7 +31,7 @@ export function recordPayload(o) {
     event: { event_id: o.eventId, location_id: o.locationId, ...mapFields(o, { eventType: 'event_type', fieldNumber: 'field_number', eventDate: 'event_date', recordedBy: 'recorded_by', samplingProtocol: 'sampling_protocol', samplingEffort: 'sampling_effort', eventRemarks: 'event_remarks' }) },
     occurrence: { occurrence_id: o.id, event_id: o.eventId, taxon_id: o.taxonId || null, ...mapFields(o, { externalOccurrenceId: 'external_occurrence_id', basisOfRecord: 'basis_of_record', recordedBy: 'recorded_by', occurrenceDate: 'event_date', substrate: 'substrate', author: 'identified_by', date: 'date_identified', remarks: 'occurrence_remarks' }) },
     morphology: morphologyPayload(o.morphology, { occurrence_id: o.id, taxon_id: null }),
-    measurements: (o.measurements || []).map(m => ({ event_id: o.eventId, measurement_type: m.type, measurement_value: Number(m.value), measurement_unit: (m.unit || '').trim(), measurement_method: nullable(m.method), measurement_remarks: nullable(m.remarks) })),
+    measurements: (o.measurements || []).map(m => ({ measurement_id: m.id || null, event_id: o.eventId, measurement_type: m.type, measurement_value: Number(m.value), measurement_unit: (m.unit || '').trim(), measurement_method: nullable(m.method), measurement_remarks: nullable(m.remarks) })),
     participants: participantsPayload(o.participants),
   };
 }

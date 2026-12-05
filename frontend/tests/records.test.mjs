@@ -42,6 +42,12 @@ test('record contract preserves each entity, dates, zero accuracy, and exactly o
   assert.equal(normalizeParticipants(p.participants)[0].displayName, 'Ana');
   assert.equal(recordPayload({ ...record, taxonId: '' }).occurrence.taxon_id, null);
 });
+test('morphology and measurement IDs are sent back unchanged', () => {
+  const p = recordPayload({ ...record, morphology: [{ id: 'mf', ...morphology[0] }], measurements: [{ id: 'mm', ...record.measurements[0] }] });
+  assert.equal(p.morphology[0].morphology_id, 'mf');
+  assert.equal(p.measurements[0].measurement_id, 'mm');
+  assert.equal(normalizeMorphology(p.morphology)[0].id, 'mf');
+});
 test('taxon contract keeps bibliography and morphology separate and leaves interviews to their own section', () => {
   const p = taxonPayload({ ...taxon, knowledge: [{ id: 'interview', interviewDate: '2026-10-17', consentGiven: true, knowsFungi: false, uses: [{ id: 'use', useCategory: 'cultural' }] }], sources: [{ id: 'source', sourceType: 'book', year: '2026', title: 'Manual' }] });
   assert.equal(p.taxon.specific_epithet, 'ostreatus'); assert.equal(p.sources[0].year, 2026);

@@ -28,7 +28,8 @@ import Interviews from './components/Interviews';
 
 type Page = 'dashboard' | 'especies' | 'mapa' | 'galeria' | 'registros' | 'entrevistas' | 'curaduria' | 'usuarios' | 'guia';
 const pageTitles: Record<Page, string> = { dashboard: 'Vista general', especies: 'Catálogo de especies', mapa: 'Visor cartográfico', galeria: 'Galería multimedia', registros: 'Registros de campo', entrevistas: 'Entrevistas y saberes', curaduria: 'Curaduría', usuarios: 'Gestión de usuarios', guia: 'Guía de la plataforma' };
-const blank: Dataset = { taxa: [], occurrences: [], users: [] };
+const OCCURRENCE_PAGE = 200;
+const blank: Dataset = { taxa: [], occurrences: [], users: [], taxaTotal: 0, occurrencesTotal: 0 };
 function currentRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '').split('/');
   return { page: (hash[0] in pageTitles ? hash[0] : hash[0] === 'especie' ? 'especies' : 'dashboard') as Page,
@@ -56,6 +57,8 @@ export default function App() {
   const [uploadRecordId, setUploadRecordId] = useState('');
   const [detailRecord, setDetailRecord] = useState<Occurrence>();
   const [saving, setSaving] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [occurrenceOffset, setOccurrenceOffset] = useState(0);
   const role = user?.role || 'viewer';
   const { write: canWrite, curate: canCurate } = capabilitiesFor(role);
   const canEdit = (o: Occurrence) => canEditOccurrence(role, user?.id || '', o);
@@ -72,12 +75,17 @@ export default function App() {
     setMobileNav(false); setQuery(''); window.scrollTo({ top: 0, behavior: 'instant' });
   }
   function openSpecies(taxonId: string) { navigate('especies', taxonId); }
-  function openOccurrence(o: Occurrence) { if (o.taxonId) openSpecies(o.taxonId); else setDetailRecord(o); }
+  async function openOccurrence(o: Occurrence) {
+    if (o.taxonId) { openSpecies(o.taxonId); return; }
+    if (config.demo) { setDetailRecord(o); return; }
+    try { setDetailRecord(await api.occurrence(o.id)); } catch { setDetailRecord(o); }
+  }
   function openUpload(o?: Occurrence) { if (o && !canEdit(o)) return; setUploadRecordId(o?.id || ''); setModal('upload'); }
   function notify(message: string) { setToast(message); }
   function endSession() {
     datasetRequest.current++;
     http.setTokens(); setUser(null); setData(blank); setLoading(false); setError('');
+    setOccurrenceOffset(0); setLoadingMore(false);
     setTaxonFilters({ ...EMPTY_TAXON_FILTERS });
     setModal(null); setDetailRecord(undefined); setEditRecord(undefined); setEditTaxon(undefined);
     setUploadRecordId(''); setMobileNav(false);
@@ -95,14 +103,39 @@ export default function App() {
     }
     setLoading(true); setError('');
     // Catalog is mandatory. Optional resources fail visibly, without demo fallback.
-    const results = await Promise.allSettled([api.taxa(), api.occurrences(), role === 'admin' ? api.users() : Promise.resolve([])]);
+    const results = await Promise.allSettled([
+      api.taxa(),
+      api.occurrences(OCCURRENCE_PAGE, 0),
+      role === 'admin' ? api.users() : Promise.resolve([]),
+      role === 'analyst' && user?.id ? api.occurrences(OCCURRENCE_PAGE, 0, user.id) : Promise.resolve({ items: [], total: 0 }),
+    ]);
     if (request !== datasetRequest.current) return;
     const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    setData({ taxa: results[0].status === 'fulfilled' ? results[0].value : [],
-      occurrences: results[1].status === 'fulfilled' ? results[1].value : [],
-      users: results[2].status === 'fulfilled' ? results[2].value : [] });
+    const taxa = results[0].status === 'fulfilled' ? results[0].value : [];
+    const occurrences = results[1].status === 'fulfilled' ? results[1].value : { items: [], total: 0 };
+    const own = results[3].status === 'fulfilled' ? results[3].value.items : [];
+    const known = new Set(occurrences.items.map(o => o.id));
+    setOccurrenceOffset(occurrences.items.length);
+    setData({ taxa, occurrences: [...own.filter(o => !known.has(o.id)), ...occurrences.items],
+      users: results[2].status === 'fulfilled' ? results[2].value : [],
+      taxaTotal: taxa.length, occurrencesTotal: occurrences.total });
     if (failures.length) setError(failures.map(r => r.reason.message).join(' · '));
     setLoading(false);
+  }
+  async function loadMoreOccurrences() {
+    if (config.demo || loadingMore) return;
+    const total = data.occurrencesTotal ?? occurrenceOffset;
+    if (occurrenceOffset >= total) return;
+    setLoadingMore(true);
+    try {
+      const next = await api.occurrences(OCCURRENCE_PAGE, occurrenceOffset);
+      setOccurrenceOffset(offset => offset + next.items.length);
+      setData(current => {
+        const known = new Set(current.occurrences.map(o => o.id));
+        return { ...current, occurrences: [...current.occurrences, ...next.items.filter(o => !known.has(o.id))], occurrencesTotal: next.total };
+      });
+    } catch (e) { notify((e as Error).message); }
+    finally { setLoadingMore(false); }
   }
   useEffect(() => {
     const listener = () => { if (window.location.hash !== '#main-content') setRoute(currentRoute()); };
@@ -133,9 +166,11 @@ export default function App() {
   const resetTaxonFilters = () => setTaxonFilters({ ...EMPTY_TAXON_FILTERS });
   const selected = data.taxa.find(t => t.id === route.speciesId);
   function newRecord() { if (canWrite) { setEditRecord(undefined); setModal('record'); } }
-  function editOccurrence(o: Occurrence) {
+  async function editOccurrence(o: Occurrence) {
     if (!canEdit(o)) { notify('Solo puedes editar tus propios registros.'); return; }
-    setEditRecord(o); setModal('record');
+    if (config.demo) { setEditRecord(o); setModal('record'); return; }
+    try { setEditRecord(await api.occurrence(o.id)); setModal('record'); }
+    catch (e) { notify((e as Error).message); }
   }
   async function withLocalPhotos(record: Occurrence, photos: PendingPhoto[]) {
     const additions = await Promise.all(photos.map(async p => ({ ...p.metadata, id: p.id, url: await photoDataUrl(p.file) })));
@@ -170,8 +205,9 @@ export default function App() {
     try {
       if (config.demo) { await updateDataset({ ...data, taxa: existing ? data.taxa.map(t => t.id === taxon.id ? taxon : t) : [...data.taxa, taxon] }); return taxon; }
       const saved = await api.createTaxon(taxon);
-      setData(current => ({ ...current, taxa: [...current.taxa.filter(t => t.id !== saved.id), saved] }));
-      return saved;
+      const merged = { ...saved, occurrenceCount: saved.occurrenceCount ?? existing?.occurrenceCount };
+      setData(current => ({ ...current, taxa: [...current.taxa.filter(t => t.id !== merged.id), merged] }));
+      return merged;
     } finally { setSaving(false); }
   }
   async function saveTaxon(taxon: Taxon) {
@@ -219,6 +255,7 @@ export default function App() {
     notify(next === 'verified' ? 'Registro verificado.' : 'Registro devuelto con observaciones.');
   }
   const restricted = !canAccessPage(role, route.page);
+  const hasMoreOccurrences = occurrenceOffset < (data.occurrencesTotal ?? occurrenceOffset);
   const navItems = [
     { page: 'dashboard' as Page, label: 'Vista general', icon: LayoutDashboard },
     { page: 'especies' as Page, label: 'Catálogo de especies', icon: Flower2 },
@@ -258,13 +295,13 @@ export default function App() {
           {route.page === 'dashboard' && <>
             <div className="page-heading"><div><span className="eyebrow">REGISTRO ACADÉMICO · {roleNames[role].toUpperCase()}</span><h1>Registro de macromicetos<span className="heading-dot">.</span></h1><p>{scopeText}</p></div>{canWrite ? <button className="btn primary" onClick={newRecord}><Plus size={18} />Nuevo registro</button> : canCurate ? <button className="btn primary" onClick={() => navigate('curaduria')}><ShieldCheck size={18} />Revisar observaciones</button> : <button className="btn primary" onClick={() => navigate('especies')}><Search size={18} />Consultar catálogo</button>}</div>
             <section className="hero-banner"><div className="hero-photo" /><div className="hero-copy"><span className="hero-kicker"><span /> BIODIVERSIDAD · ORINOQUÍA COLOMBIANA</span><h2>Observaciones de campo.<br />Conocimiento científico.</h2><p>Consulta el catálogo taxonómico y la distribución de los registros.<br />Un espacio académico para documentar la diversidad de macromicetos.</p><button className="btn hero-btn" onClick={() => navigate('especies')}>Consultar especies <Flower2 size={17} /></button></div><span className="hero-caption"><em>Pleurotus ostreatus</em> · fotografía de referencia</span></section>
-            <div className="stats-grid"><Metric label="Especies en el catálogo" value={data.taxa.length} detail="Diversidad documentada" icon={Flower2} color="green" /><Metric label={role === 'analyst' ? 'Mis registros de campo' : 'Registros de campo'} value={role === 'analyst' ? ownRecords.length : data.occurrences.length} detail={role === 'analyst' ? 'Observaciones de mi autoría' : 'Observaciones disponibles'} icon={ClipboardList} color="blue" />{canCurate ? <Metric label="Pendientes de curaduría" value={pending} detail="Registros por revisar" icon={ShieldCheck} color="amber" /> : role === 'analyst' ? <Metric label="Mis registros en revisión" value={ownRecords.filter(o => o.status === 'pending').length} detail="Pendientes de decisión" icon={ShieldCheck} color="amber" /> : <Metric label="Fotografías disponibles" value={data.occurrences.reduce((n, o) => n + o.images.length, 0)} detail="Multimedia asociada" icon={Image} color="amber" />}<Metric label="Departamentos" value={new Set(data.occurrences.map(o => o.department).filter(Boolean)).size} detail="Cobertura del territorio" icon={MapPin} color="purple" /></div>
+            <div className="stats-grid"><Metric label="Especies en el catálogo" value={data.taxaTotal ?? data.taxa.length} detail="Diversidad documentada" icon={Flower2} color="green" /><Metric label={role === 'analyst' ? 'Mis registros de campo' : 'Registros de campo'} value={role === 'analyst' ? ownRecords.length : data.occurrencesTotal ?? data.occurrences.length} detail={role === 'analyst' ? 'Observaciones de mi autoría' : 'Observaciones disponibles'} icon={ClipboardList} color="blue" />{canCurate ? <Metric label="Pendientes de curaduría" value={pending} detail="Registros por revisar" icon={ShieldCheck} color="amber" /> : role === 'analyst' ? <Metric label="Mis registros en revisión" value={ownRecords.filter(o => o.status === 'pending').length} detail="Pendientes de decisión" icon={ShieldCheck} color="amber" /> : <Metric label="Fotografías disponibles" value={data.occurrences.reduce((n, o) => n + o.images.length, 0)} detail="En los registros cargados" icon={Image} color="amber" />}<Metric label="Departamentos" value={new Set(data.occurrences.map(o => o.department).filter(Boolean)).size} detail="En los registros cargados" icon={MapPin} color="purple" /></div>
             <div className="dashboard-grid"><section className="panel recent-panel"><div className="section-head"><div><h2>Últimas observaciones</h2><p>Observaciones de campo más recientes.</p></div><button className="text-button" onClick={() => navigate(canWrite ? 'registros' : 'especies')}>Ver todos <ChevronRight size={15} /></button></div>
               <RecordTable records={data.occurrences.slice(0, 5)} taxa={data.taxa} onSelect={openOccurrence} />
               <div className="panel-foot"><Leaf size={14} /><span>{config.demo ? 'Datos ilustrativos para revisar la experiencia de navegación.' : 'Información obtenida de la API del proyecto.'}</span></div>
             </section><div className="dashboard-aside"><section className="panel territory-panel"><div className="section-head"><div><h2>El territorio, en el mapa</h2><p>Un vistazo a las observaciones.</p></div><Globe2 size={21} /></div><OccurrenceMap compact records={data.occurrences} taxa={data.taxa} onSelect={openOccurrence} /><div className="territory-footer"><span><i />{data.occurrences.filter(o => o.lat != null && o.lng != null).length} puntos georreferenciados</span><button className="text-button" onClick={() => navigate('mapa')}>Abrir visor <ChevronRight size={15} /></button></div></section>
               <section className="contribute-panel"><span className="contribute-icon"><Microscope size={23} /></span><div><h3>{canWrite ? 'Documentación de campo' : canCurate ? 'Revisión científica' : 'Consulta para el estudio'}</h3><p>{scopeText}</p>{canWrite ? <button className="text-button" onClick={newRecord}>Registrar un hallazgo <Plus size={15} /></button> : <button className="text-button" onClick={() => navigate(canCurate ? 'curaduria' : 'mapa')}>{canCurate ? 'Abrir cola de revisión' : 'Explorar observaciones en el mapa'}<ChevronRight size={15} /></button>}</div></section></div></div>
-            <div className="section-head highlights-head"><div><span className="eyebrow">DEL CATÁLOGO</span><h2>Especies del catálogo</h2></div><button className="text-button" onClick={() => navigate('especies')}>Ver catálogo <ChevronRight size={15} /></button></div><div className="highlight-grid">{data.taxa.slice(0, 4).map(t => <SpeciesCard key={t.id} taxon={t} count={data.occurrences.filter(o => o.taxonId === t.id).length} onClick={() => openSpecies(t.id)} />)}</div>
+            <div className="section-head highlights-head"><div><span className="eyebrow">DEL CATÁLOGO</span><h2>Especies del catálogo</h2></div><button className="text-button" onClick={() => navigate('especies')}>Ver catálogo <ChevronRight size={15} /></button></div><div className="highlight-grid">{data.taxa.slice(0, 4).map(t => <SpeciesCard key={t.id} taxon={t} count={t.occurrenceCount ?? data.occurrences.filter(o => o.taxonId === t.id).length} onClick={() => openSpecies(t.id)} />)}</div>
           </>}
           {route.page === 'especies' && <Catalog taxa={data.taxa} records={data.occurrences} query={query} setQuery={setQuery} filters={taxonFilters} onFilterChange={updateTaxonFilter} onReset={resetTaxonFilters} onSelect={openSpecies} onCreate={canWrite ? () => { setEditTaxon(undefined); setModal('taxon'); } : undefined} />}
           {route.page === 'mapa' && <MapView data={data} filters={taxonFilters} onFilterChange={updateTaxonFilter} onReset={resetTaxonFilters} onSelect={openOccurrence} />}
@@ -281,6 +318,7 @@ export default function App() {
           }} />}
           {route.page === 'guia' && <Guide />}
         </>}
+        {!route.speciesId && ['mapa', 'galeria', 'registros', 'curaduria'].includes(route.page) && <LoadMore loaded={data.occurrences.length} total={data.occurrencesTotal ?? data.occurrences.length} loading={loadingMore} hasMore={hasMoreOccurrences} onLoadMore={loadMoreOccurrences} />}
         <footer className="app-footer"><span><Sprout size={15} />Registro académico de macromicetos · Orinoquía colombiana</span><button className="text-button" onClick={() => navigate('guia')}>Sobre los datos y las fotografías</button></footer>
       </main>
     </div>
@@ -307,6 +345,10 @@ function PageHeader({ eyebrow, title, description, children }: { eyebrow: string
 function Metric({ label, value, detail, icon: Icon, color }: { label: string; value: number; detail: string; icon: typeof Flower2; color: string }) {
   return <div className="metric"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${color}`}><Icon size={20} /></span></div><strong className="metric-value">{value.toLocaleString('es-CO')}</strong><span className="metric-detail">{detail}</span></div>;
 }
+function LoadMore({ loaded, total, loading, hasMore, onLoadMore }: { loaded: number; total: number; loading: boolean; hasMore: boolean; onLoadMore: () => void }) {
+  if (!total || !hasMore) return null;
+  return <div className="pagination"><span>Mostrando {loaded.toLocaleString('es-CO')} de {total.toLocaleString('es-CO')} registros</span><button className="btn small" disabled={loading} onClick={() => void onLoadMore()}>{loading ? 'Cargando…' : 'Cargar más'}</button></div>;
+}
 function SpeciesCard({ taxon: t, count, onClick }: { taxon: Taxon; count: number; onClick: () => void }) {
   return <button className="species-card" onClick={onClick}><div className="species-card-photo"><Photo src={t.image} name={t.scientificName} /><span className="photo-tag">{t.family || 'Sin familia'}</span></div><div className="species-card-body"><span className="scientific-name">{t.scientificName}</span><span className="common-name">{t.commonName || 'Sin nombre común'}</span><div className="species-card-foot"><span><MapPin size={13} />{count} {count === 1 ? 'observación' : 'observaciones'}</span><ChevronRight size={17} /></div></div></button>;
 }
@@ -316,7 +358,12 @@ function RecordTable({ records, taxa, onSelect }: { records: Occurrence[]; taxa:
 function Catalog({ taxa, records, query, setQuery, filters, onFilterChange, onReset, onSelect, onCreate }: { taxa: Taxon[]; records: Occurrence[]; query: string; setQuery: (q: string) => void; filters: Record<string, string>; onFilterChange: (key: string, value: string) => void; onReset: () => void; onSelect: (id: string) => void; onCreate?: () => void }) {
   const [order, setOrder] = useState('name');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid'); const [page, setPage] = useState(1);
-  const counts = useMemo(() => records.reduce<Record<string, number>>((acc, o) => { if (o.taxonId) acc[o.taxonId] = (acc[o.taxonId] || 0) + 1; return acc; }, {}), [records]);
+  const counts = useMemo(() => {
+    const fromRecords = records.reduce<Record<string, number>>((acc, o) => { if (o.taxonId) acc[o.taxonId] = (acc[o.taxonId] || 0) + 1; return acc; }, {});
+    for (const taxon of taxa) if (taxon.occurrenceCount != null) fromRecords[taxon.id] = taxon.occurrenceCount;
+    return fromRecords;
+  }, [records, taxa]);
+
   const filtered = useMemo(() => {
     const list = searchTaxa(taxa, query).filter((t: Taxon) => matchesTaxonFilters(t, filters));
     return order === 'name'

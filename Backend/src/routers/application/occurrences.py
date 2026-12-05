@@ -1,7 +1,7 @@
 """Complete occurrence records."""
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,16 +11,16 @@ from models.Occurrence import Occurrence
 from models.UserWeb import UserWeb
 from routers.application.common import find, multipart, mutation
 from schemas.bundles import RecordBundle
-from services.application import complete, save_photos, save_record
+from services.application import complete, occurrences_page, save_photos, save_record
 
 router = APIRouter(tags=["occurrences"])
 
 
 @router.get("/occurrences")
-def occurrences(request: Request, db: Session = Depends(get_db), user=Depends(get_optional_user)):
-    return [complete(db, "occurrence", row, user, str(request.base_url)) for row in db.scalars(
-        select(Occurrence).order_by(Occurrence.created_at.desc(), Occurrence.occurrence_id)
-    ).all()]
+def occurrences(request: Request, limit: int = Query(200, ge=1, le=1000),
+                offset: int = Query(0, ge=0), owner_id: uuid.UUID | None = None,
+                db: Session = Depends(get_db), user=Depends(get_optional_user)):
+    return occurrences_page(db, limit, offset, user, str(request.base_url), owner_id)
 
 
 @router.get("/occurrences/{occurrence_id}")

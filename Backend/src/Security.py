@@ -9,6 +9,7 @@ from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
 from database.Base import get_db
+from models.UserSessionVersion import UserSessionVersion
 from models.UserWeb import UserWeb
 from settings import SECRET_KEY, TOKEN_MINUTES
 
@@ -52,6 +53,22 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def session_version(db: Session, user_id: uuid.UUID) -> int:
+    """Current token generation for an account. Missing rows mean zero."""
+    row = db.get(UserSessionVersion, user_id)
+    return row.version if row else 0
+
+
+def bump_session_version(db: Session, user_id: uuid.UUID) -> int:
+    """Revoke every token issued before this change."""
+    row = db.get(UserSessionVersion, user_id)
+    if row is None:
+        db.add(UserSessionVersion(user_web_id=user_id, version=1))
+        return 1
+    row.version += 1
+    return row.version
+
+
 def _user_from_token(token: str, db: Session) -> UserWeb:
     invalid = HTTPException(401, "La sesión no es válida o ha vencido.", headers={"WWW-Authenticate": "Bearer"})
     try:
@@ -61,6 +78,12 @@ def _user_from_token(token: str, db: Session) -> UserWeb:
         raise invalid
     user = db.get(UserWeb, user_id)
     if user is None or payload.get("role") != user.role:
+        raise invalid
+    try:
+        token_version = int(payload.get("ver", 0))
+    except (TypeError, ValueError):
+        raise invalid
+    if token_version != session_version(db, user.user_web_id):
         raise invalid
     return user
 

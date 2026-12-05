@@ -49,6 +49,8 @@ def get_db():
 def initialize_database():
     import models  # noqa: F401: registers the mapped tables
     from models.ApplicationState import ApplicationState  # noqa: F401
+    from models.PasswordReset import PasswordReset  # noqa: F401
+    from models.UserSessionVersion import UserSessionVersion  # noqa: F401
     from models.Occurrence import Occurrence  # noqa: F401
     from models.Multimedia import Multimedia  # noqa: F401
     from models.MorphologyFact import MorphologyFact  # noqa: F401

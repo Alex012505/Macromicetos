@@ -1,5 +1,7 @@
 # src/models/__init__.py
 from .UserWeb import UserWeb
+from .UserSessionVersion import UserSessionVersion
+from .PasswordReset import PasswordReset
 from .TaxonRef import TaxonRef
 from .Party import EventParty, MediaParty, OccurrenceParty, Party, TaxonParty
 from .ScientificSource import ScientificSource
@@ -12,6 +14,8 @@ from .EthnoUse import EthnoUse
 
 __all__ = [
     "UserWeb",
+    "UserSessionVersion",
+    "PasswordReset",
     "TaxonRef",
     "Party",
     "TaxonParty",
